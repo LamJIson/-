@@ -386,6 +386,14 @@ async function loadData(ctx) {
       }
     }
 
+    // 语音已用百分比（内环）
+    try {
+      const v = updateVoiceUsage(ctx, data.voice && data.voice.value);
+      data.voice.totalMin = v.totalMin;
+      data.voice.percentUsed = v.percentUsed;
+      data.voice.percentRemain = Math.max(0, 100 - v.percentUsed);
+    } catch (e) {}
+
     ctx.storage.setJSON('unicom_datasource', data);
     clearExpiredFlag(ctx);
     return { data, configured: true, error: null };
@@ -599,39 +607,97 @@ function todayUsageLevel(flow) {
 
 /* ===================== SVG 半圆进度 ===================== */
 
-function makeSemiGaugeSVG(percentUsed, centerLabel) {
-  // 按已用百分比动态绘制上半圆弧；centerLabel 显示在环内（如「流量」）
-  const p = Math.max(0, Math.min(100, Number(percentUsed) || 0));
-  const t = p / 100;
-  const cx = 50;
-  const cy = 52;
-  const r = 40;
-  const track =
-    `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`;
+function makeSemiGaugeSVG(flowPercent, voicePercent, centerLabel) {
+  // 双半环：外环=流量(浅蓝)，内环=通话(橘色)，加粗
+  // 兼容旧调用：makeSemiGaugeSVG(flowPercent) / makeSemiGaugeSVG(flowPercent, '流量')
+  let flowP = flowPercent;
+  let voiceP = voicePercent;
+  let label = centerLabel;
+  if (typeof voicePercent === 'string' && centerLabel === undefined) {
+    label = voicePercent;
+    voiceP = 0;
+  }
+  flowP = Math.max(0, Math.min(100, Number(flowP) || 0));
+  voiceP = Math.max(0, Math.min(100, Number(voiceP) || 0));
 
-  let progress = '';
-  if (t > 0.001) {
-    const endAngle = Math.PI * (1 - t);
-    const ex = cx + r * Math.cos(endAngle);
-    const ey = cy - r * Math.sin(endAngle);
-    const large = t > 0.5 ? 1 : 0;
-    progress =
-      `M ${cx - r} ${cy} A ${r} ${r} 0 ${large} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+  const cx = 50;
+  const cy = 54;
+  const rOuter = 40;
+  const rInner = 26;
+  const swOuter = 11;
+  const swInner = 9;
+
+  function arcPath(r, t) {
+    const track = `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`;
+    let progress = '';
+    if (t > 0.001) {
+      const endAngle = Math.PI * (1 - t);
+      const ex = cx + r * Math.cos(endAngle);
+      const ey = cy - r * Math.sin(endAngle);
+      const large = t > 0.5 ? 1 : 0;
+      progress = `M ${cx - r} ${cy} A ${r} ${r} 0 ${large} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+    }
+    return { track, progress };
   }
 
-  const label = centerLabel
-    ? `<text x='${cx}' y='${cy - 6}' text-anchor='middle' font-size='11' font-weight='600' fill='#8B7CF6' font-family='-apple-system,system-ui,sans-serif'>${String(centerLabel).replace(/[<>&'"]/g, '')}</text>`
+  const outer = arcPath(rOuter, flowP / 100);
+  const inner = arcPath(rInner, voiceP / 100);
+
+  // 外环：流量 — 浅蓝
+  const outerTrack = `#B3D9F2`;
+  const outerProg = `#5AC8FA`;
+  // 内环：通话 — 橘色
+  const innerTrack = `#FFE0B2`;
+  const innerProg = `#FF9500`;
+
+  const labelSvg = label
+    ? `<text x='${cx}' y='${cy - 4}' text-anchor='middle' font-size='10' font-weight='600' fill='#8E8E93' font-family='-apple-system,system-ui,sans-serif'>${String(label).replace(/[<>&'"]/g, '')}</text>`
     : '';
 
   const svg =
-    `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 62'>` +
-    `<path d='${track}' fill='none' stroke='#E8E0FF' stroke-width='10' stroke-linecap='round'/>` +
-    (progress
-      ? `<path d='${progress}' fill='none' stroke='#8B7CF6' stroke-width='10' stroke-linecap='round'/>`
+    `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 64'>` +
+    `<path d='${outer.track}' fill='none' stroke='${outerTrack}' stroke-width='${swOuter}' stroke-linecap='round'/>` +
+    (outer.progress
+      ? `<path d='${outer.progress}' fill='none' stroke='${outerProg}' stroke-width='${swOuter}' stroke-linecap='round'/>`
       : '') +
-    label +
+    `<path d='${inner.track}' fill='none' stroke='${innerTrack}' stroke-width='${swInner}' stroke-linecap='round'/>` +
+    (inner.progress
+      ? `<path d='${inner.progress}' fill='none' stroke='${innerProg}' stroke-width='${swInner}' stroke-linecap='round'/>`
+      : '') +
+    labelSvg +
     `</svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+/** 根据剩余语音估算已用百分比（用当日/当月见过的最大剩余作总量近似） */
+function updateVoiceUsage(ctx, remainMin) {
+  const remain = Math.max(0, Number(remainMin) || 0);
+  let snap = null;
+  try {
+    snap = ctx.storage.getJSON('unicom_voice_snapshot');
+  } catch (e) {}
+  snap = snap || {};
+
+  let total = typeof snap.totalMin === 'number' ? snap.totalMin : 0;
+  // 余量升高或首次：抬高总量基线
+  if (remain > total) total = remain;
+  // 可选环境变量覆盖
+  const envTotal = Number(ctx.env && ctx.env.CU_VOICE_TOTAL);
+  if (envTotal > 0) total = envTotal;
+
+  if (total <= 0) total = remain > 0 ? remain : 1;
+  const used = Math.max(0, total - remain);
+  const percentUsed = Math.min(100, Math.round((used / total) * 100));
+
+  try {
+    ctx.storage.setJSON('unicom_voice_snapshot', {
+      totalMin: total,
+      remainMin: remain,
+      percentUsed,
+    });
+  } catch (e) {}
+
+  return { totalMin: total, remainMin: remain, percentUsed };
 }
 
 
@@ -888,9 +954,9 @@ function buildMediumWidget(data, fromCache) {
     children: [
       {
         type: 'image',
-        src: makeSemiGaugeSVG(percentUsed, '流量'),
-        width: 78,
-        height: 48,
+        src: makeSemiGaugeSVG(percentUsed, (data.voice && data.voice.percentUsed) || 0, '流量'),
+        width: 86,
+        height: 54,
       },
       {
         type: 'text',
@@ -1197,9 +1263,9 @@ function buildLargeWidget(data, fromCache) {
       },
       {
         type: 'image',
-        src: makeSemiGaugeSVG(percentUsed),
-        width: 88,
-        height: 50,
+        src: makeSemiGaugeSVG(percentUsed, (data.voice && data.voice.percentUsed) || 0),
+        width: 100,
+        height: 60,
       },
       {
         type: 'text',
