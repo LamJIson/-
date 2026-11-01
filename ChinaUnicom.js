@@ -607,37 +607,58 @@ function todayUsageLevel(flow) {
 
 /* ===================== SVG 半圆进度 ===================== */
 
-function makeSemiGaugeSVG(flowPercent, _voiceIgnored, centerLabel) {
-  // 仅流量外环（浅蓝加粗）；兼容旧参数签名
+function makeSemiGaugeSVG(flowPercent, voicePercent, centerLabel) {
+  // 双半环：外环=流量(浅蓝加粗)，内环=通话(橘色加粗)
+  let flowP = flowPercent;
+  let voiceP = voicePercent;
   let label = centerLabel;
-  if (typeof _voiceIgnored === 'string' && centerLabel === undefined) {
-    label = _voiceIgnored;
+  if (typeof voicePercent === 'string' && centerLabel === undefined) {
+    label = voicePercent;
+    voiceP = 0;
   }
-  const flowP = Math.max(0, Math.min(100, Number(flowPercent) || 0));
+  flowP = Math.max(0, Math.min(100, Number(flowP) || 0));
+  voiceP = Math.max(0, Math.min(100, Number(voiceP) || 0));
+
   const cx = 50;
   const cy = 54;
-  const r = 38;
-  const sw = 12;
-  const t = flowP / 100;
-  const track = `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`;
-  let progress = '';
-  if (t > 0.001) {
-    const endAngle = Math.PI * (1 - t);
-    const ex = cx + r * Math.cos(endAngle);
-    const ey = cy - r * Math.sin(endAngle);
-    const large = t > 0.5 ? 1 : 0;
-    progress = `M ${cx - r} ${cy} A ${r} ${r} 0 ${large} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+  const rOuter = 40;
+  const rInner = 26;
+  const swOuter = 11;
+  const swInner = 9;
+
+  function arcPath(r, t) {
+    const track = `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`;
+    let progress = '';
+    if (t > 0.001) {
+      const endAngle = Math.PI * (1 - t);
+      const ex = cx + r * Math.cos(endAngle);
+      const ey = cy - r * Math.sin(endAngle);
+      const large = t > 0.5 ? 1 : 0;
+      progress = `M ${cx - r} ${cy} A ${r} ${r} 0 ${large} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+    }
+    return { track, progress };
   }
-  const trackColor = '#B3D9F2';
-  const progColor = '#5AC8FA';
+
+  const outer = arcPath(rOuter, flowP / 100);
+  const inner = arcPath(rInner, voiceP / 100);
+  const outerTrack = '#B3D9F2';
+  const outerProg = '#5AC8FA';
+  const innerTrack = '#FFE0B2';
+  const innerProg = '#FF9500';
+
   const labelSvg = label
     ? `<text x='${cx}' y='${cy - 4}' text-anchor='middle' font-size='10' font-weight='600' fill='#8E8E93' font-family='-apple-system,system-ui,sans-serif'>${String(label).replace(/[<>&'"]/g, '')}</text>`
     : '';
+
   const svg =
     `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 64'>` +
-    `<path d='${track}' fill='none' stroke='${trackColor}' stroke-width='${sw}' stroke-linecap='round'/>` +
-    (progress
-      ? `<path d='${progress}' fill='none' stroke='${progColor}' stroke-width='${sw}' stroke-linecap='round'/>`
+    `<path d='${outer.track}' fill='none' stroke='${outerTrack}' stroke-width='${swOuter}' stroke-linecap='round'/>` +
+    (outer.progress
+      ? `<path d='${outer.progress}' fill='none' stroke='${outerProg}' stroke-width='${swOuter}' stroke-linecap='round'/>`
+      : '') +
+    `<path d='${inner.track}' fill='none' stroke='${innerTrack}' stroke-width='${swInner}' stroke-linecap='round'/>` +
+    (inner.progress
+      ? `<path d='${inner.progress}' fill='none' stroke='${innerProg}' stroke-width='${swInner}' stroke-linecap='round'/>`
       : '') +
     labelSvg +
     `</svg>`;
@@ -929,7 +950,7 @@ function buildMediumWidget(data, fromCache) {
     children: [
       {
         type: 'image',
-        src: makeSemiGaugeSVG(percentUsed, 0, ''),
+        src: makeSemiGaugeSVG(percentUsed, (data.voice && data.voice.percentUsed) || 0, ''),
         width: 86,
         height: 54,
       },
@@ -944,13 +965,6 @@ function buildMediumWidget(data, fromCache) {
     gap: 2,
     flex: 1.2,
     children: [
-      {
-        type: 'text',
-        text: `剩余：${percentRemain}%　已用：${percentUsed}%`,
-        font: { size: 'caption1', weight: 'semibold' },
-        textColor: { light: '#5AC8FA', dark: '#5AC8FA' },
-        maxLines: 1,
-      },
       {
         type: 'text',
         text: `${flow.value ?? '—'} ${flow.unit || 'GB'}`,
@@ -1180,13 +1194,6 @@ function buildLargeWidget(data, fromCache) {
             textColor: COLORS.value,
             maxLines: 1,
           },
-          {
-            type: 'text',
-            text: `剩余：${percentRemain}%　已用：${percentUsed}%`,
-            font: { size: 'caption1', weight: 'semibold' },
-            textColor: { light: '#5AC8FA', dark: '#5AC8FA' },
-            maxLines: 1,
-          },
         ],
       },
       {
@@ -1231,7 +1238,7 @@ function buildLargeWidget(data, fromCache) {
     children: [
       {
         type: 'image',
-        src: makeSemiGaugeSVG(percentUsed, 0),
+        src: makeSemiGaugeSVG(percentUsed, (data.voice && data.voice.percentUsed) || 0),
         width: 100,
         height: 60,
       },
