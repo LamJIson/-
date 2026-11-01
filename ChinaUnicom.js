@@ -395,12 +395,14 @@ async function loadData(ctx) {
     if (cached && cached.flow) {
       try {
         const snap = ctx.storage.getJSON('unicom_flow_snapshot');
-        if (snap && Array.isArray(snap.hours)) {
-          cached.flow.hourlyMB = snap.hours;
-          if (snap.todayUsedMB != null && cached.flow.todayUsedMB == null) {
-            cached.flow.todayUsedMB = snap.todayUsedMB;
-            cached.flow.todayUsedFormatted = formatFlowValue(snap.todayUsedMB, 'MB');
+        if (snap) {
+          if (Array.isArray(snap.hours)) cached.flow.hourlyMB = snap.hours;
+          let mb = Number(snap.todayUsedMB) || 0;
+          if (mb <= 0 && Array.isArray(snap.hours)) {
+            mb = snap.hours.reduce((a, b) => a + (Number(b) || 0), 0);
           }
+          cached.flow.todayUsedMB = mb;
+          cached.flow.todayUsedFormatted = formatFlowValue(mb, 'MB');
         }
       } catch (err) {}
     }
@@ -426,7 +428,6 @@ function updateTodayUsage(ctx, remainMB) {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');
   const today = `${y}-${m}-${day}`;
-  // 本地小时 0–23：柱[0]=0点, 柱[21]=21点（从左数第 22 根）
   const hour = getLocalHour(now);
 
   let snap = null;
@@ -435,8 +436,7 @@ function updateTodayUsage(ctx, remainMB) {
   } catch (e) {}
   snap = snap || {};
 
-  // v3：纠正小时桶后强制清一次错误历史，避免旧数据偏一格
-  const HOUR_VER = 3;
+  const HOUR_VER = 4; // 修复今日总量与柱状图不一致
   let baseline = remain;
   let hours = Array(24).fill(0);
 
@@ -445,24 +445,34 @@ function updateTodayUsage(ctx, remainMB) {
     if (Array.isArray(snap.hours) && snap.hours.length === 24) {
       hours = snap.hours.map((v) => Math.max(0, Number(v) || 0));
     }
-    if (typeof snap.remainMB === 'number' && snap.remainMB > remain) {
+
+    // 余量明显回升（换套餐/月结重置）：重新定基线并清空小时柱
+    if (typeof snap.remainMB === 'number' && remain > snap.remainMB + 50) {
+      baseline = remain;
+      hours = Array(24).fill(0);
+    } else if (typeof snap.remainMB === 'number' && snap.remainMB > remain) {
       const delta = snap.remainMB - remain;
       hours[hour] = (Number(hours[hour]) || 0) + delta;
     }
   } else if (snap.date === today && typeof snap.baselineMB === 'number') {
-    // 同一天但版本变了：保留 baseline / 今日总量，清空小时柱重新累计
+    // 版本升级：尽量继承基线，小时柱从当前起重新记
     baseline = snap.baselineMB;
     hours = Array(24).fill(0);
-    if (typeof snap.remainMB === 'number' && snap.remainMB > remain) {
-      const delta = snap.remainMB - remain;
-      hours[hour] = delta;
+    if (typeof snap.remainMB === 'number' && remain > snap.remainMB + 50) {
+      baseline = remain;
+    } else if (typeof snap.remainMB === 'number' && snap.remainMB > remain) {
+      hours[hour] = snap.remainMB - remain;
     }
   } else {
     baseline = remain;
     hours = Array(24).fill(0);
   }
 
-  const todayUsedMB = Math.max(0, baseline - remain);
+  // 今日用量：取「基线差」与「各小时累加」的较大值，与柱状图一致
+  let hoursSum = 0;
+  for (let i = 0; i < 24; i++) hoursSum += Number(hours[i]) || 0;
+  const byBaseline = Math.max(0, baseline - remain);
+  const todayUsedMB = Math.max(byBaseline, hoursSum);
 
   try {
     ctx.storage.setJSON('unicom_flow_snapshot', {
@@ -480,14 +490,24 @@ function updateTodayUsage(ctx, remainMB) {
 }
 
 function formatTodayUsageText(flow) {
-  if (flow && flow.todayUsedFormatted) {
-    return `${flow.todayUsedFormatted.value} ${flow.todayUsedFormatted.unit}`;
-  }
+  let mb = 0;
   if (flow && flow.todayUsedMB != null) {
-    const t = formatFlowValue(flow.todayUsedMB, 'MB');
+    mb = Number(flow.todayUsedMB) || 0;
+  }
+  // 若总量为 0 但小时柱有数据，用小时合计
+  if (mb <= 0 && flow && Array.isArray(flow.hourlyMB)) {
+    let s = 0;
+    for (let i = 0; i < flow.hourlyMB.length; i++) s += Number(flow.hourlyMB[i]) || 0;
+    mb = s;
+  }
+  if (mb > 0) {
+    const t = formatFlowValue(mb, 'MB');
     return `${t.value} ${t.unit}`;
   }
-  return '—';
+  if (flow && flow.todayUsedFormatted && Number(flow.todayUsedFormatted.value) > 0) {
+    return `${flow.todayUsedFormatted.value} ${flow.todayUsedFormatted.unit}`;
+  }
+  return '0 MB';
 }
 
 /** 简易柱状图 SVG（装饰用，模拟广电底部样式） */
@@ -874,7 +894,7 @@ function buildMediumWidget(data, fromCache) {
       },
       {
         type: 'text',
-        text: `已用 ${percentUsed}%`,
+        text: `${percentUsed}% 已用`,
         font: { size: 'caption1', weight: 'bold' },
         textColor: { light: '#8B7CF6', dark: '#A99BFF' },
         maxLines: 1,
@@ -892,7 +912,7 @@ function buildMediumWidget(data, fromCache) {
     children: [
       {
         type: 'text',
-        text: `剩余 ${percentRemain}%`,
+        text: `${percentRemain}% 剩余`,
         font: { size: 'caption1', weight: 'semibold' },
         textColor: { light: '#8B7CF6', dark: '#A99BFF' },
         maxLines: 1,
@@ -918,7 +938,7 @@ function buildMediumWidget(data, fromCache) {
         font: { size: 'caption1', weight: 'medium' },
         textColor: COLORS.value,
         maxLines: 1,
-        minScale: 0.6,
+        minScale: 0.5,
       },
     ],
   };
@@ -1170,7 +1190,7 @@ function buildLargeWidget(data, fromCache) {
     children: [
       {
         type: 'text',
-        text: `剩余 ${percentRemain}%`,
+        text: `${percentRemain}% 剩余`,
         font: { size: 'caption1', weight: 'semibold' },
         textColor: { light: '#8B7CF6', dark: '#A99BFF' },
         maxLines: 1,
@@ -1183,7 +1203,7 @@ function buildLargeWidget(data, fromCache) {
       },
       {
         type: 'text',
-        text: `已用 ${percentUsed}%`,
+        text: `${percentUsed}% 已用`,
         font: { size: 'caption1', weight: 'bold' },
         textColor: { light: '#8B7CF6', dark: '#A99BFF' },
         maxLines: 1,
@@ -1362,7 +1382,7 @@ function buildLargeWidget(data, fromCache) {
       },
       {
         type: 'text',
-        text: '',
+        text: '按今日已记录余量变化估算',
         font: { size: 'caption2' },
         textColor: COLORS.subtitle,
         maxLines: 1,
@@ -1393,7 +1413,7 @@ function buildLargeWidget(data, fromCache) {
       { type: 'spacer' },
       {
         type: 'text',
-        text: '',
+        text: '每 30 分钟刷新',
         font: { size: 'caption2' },
         textColor: COLORS.time,
         maxLines: 1,
@@ -1480,7 +1500,7 @@ function buildSmall(data) {
           },
           {
             type: 'text',
-            text: `剩余${percentRemain}% · 已用${percentUsed}%`,
+            text: `${percentRemain}%剩 · ${percentUsed}%已用`,
             font: { size: 'caption2', weight: 'semibold' },
             textColor: { light: '#8B7CF6', dark: '#A99BFF' },
             maxLines: 1,
