@@ -1,0 +1,14 @@
+#!name=🍎 Apple 阿里/腾讯 DNS
+#!desc=Apple 服务域名改用阿里云 223.5.5.5 / 腾讯 119.29.29.29 解析，拿到国内 Akamai 节点，解决 App Store / Apple 服务加载不了（原 Cloudflare DoH 解析到境外 IP 且直连）。
+#!author=Edison
+#!homepage=https://github.com/LamJIson
+#!icon=https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Apple_2.png
+
+[Host]
+*.apple.com = server:223.5.5.5
+*.itunes.apple.com = server:223.5.5.5
+*.mzstatic.com = server:119.29.29.29
+*.icloud.com = server:119.29.29.29
+*.icloud-content.com = server:223.5.5.5
+*.apple-dns.net = server:119.29.29.29
+*.aaplimg.com = server:223.5.5.5
