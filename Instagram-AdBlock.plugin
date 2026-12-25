@@ -1,0 +1,19 @@
+#!name=📸 Instagram 去广告
+#!desc=过滤信息流 / Reels / Stories / Explore 中的 Sponsored 注入广告（JSON 响应脚本），并拦截 Meta 广告追踪域名。需开启 MitM 并信任证书。
+#!author=Edison
+#!homepage=https://github.com/LamJIson
+#!icon=https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Instagram.png
+
+[Rule]
+# Meta 广告与追踪（不影响 IG 本体 api / cdn）
+DOMAIN,an.facebook.com,REJECT
+DOMAIN-SUFFIX,fbadnetwork.com,REJECT
+DOMAIN,ads.instagram.com,REJECT
+DOMAIN,ad.doubleclick.net,REJECT
+DOMAIN-SUFFIX,doubleclick.net,REJECT
+
+[Script]
+http-response ^https://(i|graph|www)\.instagram\.com/(api/v1/(feed/(timeline|reels_tray|user|timeline_stream)|clips/(home|clips_tab)|discover/|stories/|direct_v2/)|graphql/query|api/graphql) script-path=https://raw.githubusercontent.com/LamJIson/-/main/instagram-adblock.js, requires-body=true, timeout=10, tag=IG信息流去广告
+
+[Mitm]
+hostname = i.instagram.com, graph.instagram.com, www.instagram.com
